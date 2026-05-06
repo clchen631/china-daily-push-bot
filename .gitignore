@@ -1,0 +1,23 @@
+# Zotero API credentials
+.env
+
+# Runtime state
+scraped_ids.json
+synced_zotero.json
+
+# Generated output
+output/
+images/
+images_72dpi/
+md/
+pdf/
+logs/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# OS
+.DS_Store
+Thumbs.db
