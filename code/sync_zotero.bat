@@ -1,8 +1,8 @@
 @echo off
 chcp 65001 >nul
-set py=E:\Python\Python瀹夎浣嶇疆\python.exe
-set dir=E:\妗岄潰\China Daily Push Bot\code
-set log=E:\妗岄潰\China Daily Push Bot\output\logs\sync_zotero.log
+set py=E:\Python\Python安装位置\python.exe
+set dir=E:\桌面\China Daily Push Bot\code
+set log=E:\桌面\China Daily Push Bot\output\logs\sync_zotero.log
 
 echo [%date% %time%] ===== Zotero Sync =====
 pushd "%dir%"

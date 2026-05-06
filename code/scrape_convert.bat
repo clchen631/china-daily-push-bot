@@ -1,17 +1,17 @@
 @echo off
 chcp 65001 >nul
-set py=E:\Python\Pythonå®‰è£…ä½ç½®\python.exe
-set dir=E:\æ¡Œé¢\China Daily Push Bot\code
-set log=E:\æ¡Œé¢\China Daily Push Bot\output\logs\scrape_convert.log
+set py=E:\Python\Python°²×°Î»ÖÃ\python.exe
+set dir=E:\×ÀÃæ\China Daily Push Bot\code
+set log=E:\×ÀÃæ\China Daily Push Bot\output\logs\scrape_convert.log
 
 echo [%date% %time%] ===== Scrape & Convert =====
 
-echo [%date% %time%] Step 1/2: Scraping today's articles...
+echo [%date% %time%] Step 1/2: Scraping...
 pushd "%dir%"
 "%py%" "%dir%\scrape_cd.py" >> "%log%" 2>&1
 popd
 
-echo [%date% %time%] Step 2/2: Converting to PDF...
+echo [%date% %time%] Step 2/2: Converting...
 pushd "%dir%"
 "%py%" "%dir%\convert_pdf.py" >> "%log%" 2>&1
 popd

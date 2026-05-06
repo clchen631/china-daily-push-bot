@@ -1,52 +1,162 @@
-# China Daily Push Bot
+# AGENTS.md — China Daily Scraper
 
-自动抓取 [China Daily](https://www.chinadaily.com.cn) 当日文章，转为 A4 PDF，推送到 Zotero 云端同步至平板阅读。
+## Python environment
 
-## 每天自动发生
+- Python 3.12 at `E:\Python\Python安装位置\python.exe`
+- `python` / `python3` on PATH are **Microsoft Store stubs** — they silently do nothing
+- Always invoke: `& "E:\Python\Python安装位置\python.exe" your_script.py`
+- Required packages (already installed): `requests`, `beautifulsoup4`, `lxml`
+- `pip` at `E:\Python\Python安装位置\Scripts\pip.exe`
 
-```
-21:00  →  scrape_convert.bat  →  抓取 china/culture/world/regional 当日文章 + 转 PDF
-09:00  →  sync_zotero.bat     →  把最新的 PDF 上传到 Zotero，平板自动同步
-```
+## Project layout
 
-## 项目结构
-
-```
-China Daily Push Bot/
-├── code/                     所有程序和配置文件
-│   ├── scrape_cd.py          抓取文章 → 生成 MD
-│   ├── convert_pdf.py        MD → A4 PDF（150 DPI，14pt 字体）
-│   ├── sync_zotero.py        上传 PDF 到 Zotero
-│   ├── scrape_convert.bat    Windows Task Scheduler 入口 (21:00)
-│   ├── sync_zotero.bat       Windows Task Scheduler 入口 (09:00)
-│   └── .env                  Zotero 凭证（USER_ID + API_KEY）
-└── output/                   所有产出
-    ├── images/               配图原文件
-    ├── md/                   Markdown 文件
-    └── pdf/                  A4 PDF 文件
-```
-
-## 依赖
-
-- Python 3.12: `E:\Python\Python安装位置\python.exe`
-- `requests`, `beautifulsoup4`, `lxml`, `markdown`, `pdfkit`, `pillow`
-- `wkhtmltopdf`: `D:\tools\wkhtmltopdf\bin\wkhtmltopdf.exe`
-
-## Windows 任务计划程序
-
-两条定时任务，均用 `cmd.exe` 执行：
-
-| 任务 | 时间 | 命令 |
+| File | Purpose |
 |---|---|---|
-| 抓取+转换 | 每天 21:00 | `cmd.exe /c "E:\桌面\China Daily Push Bot\code\scrape_convert.bat"` |
-| 推送到 Zotero | 每天 09:00 | `cmd.exe /c "E:\桌面\China Daily Push Bot\code\sync_zotero.bat"` |
+| `scrape_cd.py` | Main scraper — crawls 4 channel pages, fetches articles, generates MD |
+| `convert_pdf.py` | MD → A4 PDF converter (compresses images to 150 DPI) |
+| `sync_zotero.py` | Uploads latest PDF to Zotero cloud (auto-syncs to tablet) |
+| `scrape_convert.bat` | Scheduler entry for scrape + convert (21:00) |
+| `sync_zotero.bat` | Scheduler entry for Zotero sync (09:00) |
+| `scraped_ids.json` | Persistent dedup tracker (WS{ID} list) |
+| `synced_zotero.json` | Tracks which dates have been synced to Zotero |
+| `../output/images/` | Downloaded article images |
+| `../output/md/` | Daily Markdown files |
+| `../output/pdf/` | Daily A4 PDF files |
+| `.env` | Zotero API credentials |
 
-勾选「错过后立即启动」可应对关机导致错过触发。
+## Target site
 
-## 手动运行
+- **Main site only**: `www.chinadaily.com.cn` (no paywall)
+- 4 channel pages: `/china`, `/culture`, `/world`, `/regional`
+- Article URL pattern: `/a/YYYYMM/DD/WS{ID}.html` (YYYYMM is 6 digits)
+
+## Scraper architecture (`scrape_cd.py`)
+
+- `fix_url(href)` — handles `//` protocol-relative URLs
+- `should_skip_image(url)` — filters decorative images
+- `download_image(img_url, save_dir)` — downloads to `images/`, skips if exists
+- `load_scraped_ids()` / `save_scraped_ids()` — persistent dedup via JSON
+- `extract_ws_id(url)` — extracts WS{ID} from article URL
+- `parse_channel_page(html)` — extracts all article links from a channel page via regex
+- `fetch_article(article_url)` — fetches title, info, paragraphs, images from article page
+- `generate_markdown(channel_groups, image_dir)` — builds the output `.md` file grouped by channel
+- `get_target_date()` — defaults to today, supports `--date YYYY-MM-DD` or `latest`
+- `build_date_prefix(d)` — builds `/a/YYYYMM/DD/` for URL date filtering
+
+### Date filtering
+
+Articles are filtered by the date embedded in their URL (`/a/YYYYMM/DD/`). Default mode: scrape **today's** articles (runs at 21:00 when content is already published).
+
+```
+python scrape_cd.py              # scrape today
+python scrape_cd.py 2026-05-01   # scrape specific date
+python scrape_cd.py latest       # auto-detect latest date from channel pages
+```
+
+### Dedup mechanism
+
+`scraped_ids.json` stores a flat list of article WS{ID} strings. Each run:
+1. Load the file (empty list if missing)
+2. Collect all article links from 4 channel pages
+3. Filter by target date (default: today)
+4. Filter new IDs not in scraped list
+5. Scrape new articles, download images
+6. Generate `output/md/china_daily_{date}.md` with images in `output/images/`
+7. Append new IDs, save back
+
+## Output structure
+
+```
+output/
+  images/
+    69f5ca10a310d68600fcc3ae.jpeg
+    ...
+  md/
+    china_daily_2026-05-02.md
+  pdf/
+    china_daily_2026-05-02.pdf
+```
+
+## MD output format
+
+```markdown
+# China Daily — 2026-05-02
+
+**Source:** https://www.chinadaily.com.cn
+**Scraped:** 2026-05-03 08:00
+**Articles:** 18
+
+---
+
+## China
+
+### Article Title
+
+*Author | chinadaily.com.cn | Updated: date*
+
+![](images/xxx.jpg)
+
+Paragraph text...
+
+> [https://www.chinadaily.com.cn/a/...](https://www.chinadaily.com.cn/a/...)
+
+---
+```
+
+## PDF conversion (`convert_pdf.py`)
+
+- Reads the latest `output/md/china_daily_{date}.md`
+- Compresses images to 150 DPI (max 1003px wide for A4 content area)
+- Converts MD → styled HTML → A4 PDF using wkhtmltopdf
+- A4 layout: 20mm margins, Microsoft YaHei 14pt body, 1.6 line-height
+- Output: `output/pdf/china_daily_{date}.pdf`
+
+## Zotero sync (`sync_zotero.py`)
+
+- Reads `.env` for `ZOTERO_API_KEY` and `ZOTERO_USER_ID`
+- Finds latest PDF in `output/pdf/`
+- Creates a document item + attachment in Zotero via Web API
+- Uploads the PDF file to Zotero cloud storage
+- Tracks synced dates in `synced_zotero.json` to prevent duplicates
+- Zotero desktop/mobile apps auto-sync the uploaded PDF
+
+## Timed execution
+
+Use Windows Task Scheduler with two separate triggers:
+
+| Task | Trigger | Action |
+|---|---|---|
+| Scrape & Convert | Daily at 21:00 | `cmd.exe /c "E:\桌面\China Daily Push Bot\code\scrape_convert.bat"` |
+| Zotero Sync | Daily at 09:00 | `cmd.exe /c "E:\桌面\China Daily Push Bot\code\sync_zotero.bat"`
+
+## Commands
 
 ```powershell
-& "E:\Python\Python安装位置\python.exe" "E:\桌面\China Daily Push Bot\code\scrape_cd.py"
-& "E:\Python\Python安装位置\python.exe" "E:\桌面\China Daily Push Bot\code\convert_pdf.py"
-& "E:\Python\Python安装位置\python.exe" "E:\桌面\China Daily Push Bot\code\sync_zotero.py"
+# Run the scraper (default: today)
+& "E:\Python\Python安装位置\python.exe" scrape_cd.py
+
+# Run with specific date
+& "E:\Python\Python安装位置\python.exe" scrape_cd.py 2026-05-01
+
+# Auto-detect latest date
+& "E:\Python\Python安装位置\python.exe" scrape_cd.py latest
+
+# Convert latest MD to PDF
+& "E:\Python\Python安装位置\python.exe" convert_pdf.py
+
+# Sync latest PDF to Zotero
+& "E:\Python\Python安装位置\python.exe" sync_zotero.py
+
+# Or run the scheduler scripts directly
+E:\桌面\China Daily Push Bot\code\scrape_convert.bat
+E:\桌面\China Daily Push Bot\code\sync_zotero.bat
+
+# Install missing packages
+& "E:\Python\Python安装位置\Scripts\pip.exe" install requests beautifulsoup4 lxml markdown pdfkit pillow
 ```
+
+## Known issues
+
+- Output path contains Unicode — some terminals may garble it but filesystem handles it fine
+- First run after clearing `scraped_ids.json` only scrapes the target date's articles (via date filtering)
+- Image CDN (`img2.chinadaily.com.cn`) requires minimal User-Agent to serve images
