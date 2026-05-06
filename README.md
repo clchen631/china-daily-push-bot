@@ -61,7 +61,7 @@ pip install requests beautifulsoup4 lxml markdown pdfkit pillow
 ### 1. 克隆仓库 / Clone
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/china-daily-push-bot.git
+git clone https://github.com/clchen631/china-daily-push-bot.git
 cd china-daily-push-bot
 ```
 
