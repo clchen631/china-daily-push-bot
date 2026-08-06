@@ -1,6 +1,7 @@
 import os
 import re
 import sys
+import time
 import markdown
 import pdfkit
 from PIL import Image
@@ -107,9 +108,20 @@ def find_latest_output():
     return latest_date, latest_file
 
 
-def compress_images(src_dir, dst_dir, max_width, quality=65):
+def referenced_images(md_path):
+    refs = set()
+    with open(md_path, "r", encoding="utf-8") as f:
+        content = f.read()
+    for m in re.finditer(r"!\[\]\(\.\./images/([^)]+)\)", content):
+        refs.add(os.path.basename(m.group(1).strip()))
+    return refs
+
+
+def compress_images(src_dir, dst_dir, max_width, quality=65, only_names=None):
     os.makedirs(dst_dir, exist_ok=True)
     for fname in os.listdir(src_dir):
+        if only_names is not None and fname not in only_names:
+            continue
         src_path = os.path.join(src_dir, fname)
         dst_fname = os.path.splitext(fname)[0] + ".jpg"
         dst_path = os.path.join(dst_dir, dst_fname)
@@ -135,6 +147,29 @@ def compress_images(src_dir, dst_dir, max_width, quality=65):
                 print(f"  {fname} -> {dst_fname} ({w}x{h}, {src_kb}KB -> {dst_kb}KB)")
         except Exception as e:
             print(f"  Skip: {fname} ({e})")
+
+
+def cleanup_images(md_path, src_dir, dst_dir, keep_days=3):
+    ref_bases = {os.path.splitext(f)[0] for f in referenced_images(md_path)}
+    threshold = time.time() - keep_days * 86400
+    removed = 0
+    for d in (src_dir, dst_dir):
+        if not os.path.isdir(d):
+            continue
+        for fname in os.listdir(d):
+            fp = os.path.join(d, fname)
+            if not os.path.isfile(fp):
+                continue
+            if os.path.splitext(fname)[0] in ref_bases:
+                continue
+            try:
+                if os.path.getmtime(fp) < threshold:
+                    os.remove(fp)
+                    removed += 1
+            except OSError:
+                pass
+    if removed:
+        print(f"Cleaned {removed} stale images (older than {keep_days} days).")
 
 
 def md_to_html(md_path, img_rel="images", base_dir=None):
@@ -184,8 +219,9 @@ def main():
     dst_img_dir = os.path.join(OUTPUT_ROOT, "images_72dpi")
 
     if os.path.isdir(src_img_dir):
-        print("Compressing images...")
-        compress_images(src_img_dir, dst_img_dir, MAX_IMG_WIDTH_PX)
+        refs = referenced_images(md_file)
+        print(f"Compressing {len(refs)} referenced images...")
+        compress_images(src_img_dir, dst_img_dir, MAX_IMG_WIDTH_PX, only_names=refs)
         img_rel = "images_72dpi"
     else:
         print("No images to compress.")
@@ -214,6 +250,8 @@ def main():
 
     pdf_kb = os.path.getsize(pdf_path) // 1024
     print(f"Done: china_daily_{date_str}.pdf ({pdf_kb} KB)")
+
+    cleanup_images(md_file, src_img_dir, dst_img_dir, keep_days=3)
 
 
 if __name__ == "__main__":

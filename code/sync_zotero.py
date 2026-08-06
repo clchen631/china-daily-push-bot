@@ -13,6 +13,25 @@ SYNCED_FILE = os.path.join(PROJECT_DIR, "synced_zotero.json")
 
 ZOTERO_API = "https://api.zotero.org"
 
+RETRY_NETWORK_EXC = (
+    requests.exceptions.ConnectionError,
+    requests.exceptions.Timeout,
+    requests.exceptions.SSLError,
+)
+
+
+def request_with_retry(request_fn, retries=3, delay=5, **kwargs):
+    last_exc = None
+    for attempt in range(1, retries + 1):
+        try:
+            return request_fn(**kwargs)
+        except RETRY_NETWORK_EXC as e:
+            last_exc = e
+            if attempt < retries:
+                print(f"    Network error ({type(e).__name__}) — retry {attempt}/{retries} in {delay}s")
+                time.sleep(delay)
+    raise last_exc
+
 
 def load_env():
     env_path = os.path.join(PROJECT_DIR, ".env")
@@ -58,8 +77,9 @@ def find_latest_pdf():
 def zotero_post(path, payload, headers):
     headers = dict(headers)
     headers.setdefault("Zotero-API-Version", "3")
-    resp = requests.post(
-        f"{ZOTERO_API}{path}",
+    resp = request_with_retry(
+        requests.post,
+        url=f"{ZOTERO_API}{path}",
         json=payload,
         headers=headers,
         timeout=30,
@@ -74,8 +94,9 @@ def zotero_post(path, payload, headers):
 def zotero_post_form(path, data_str, headers):
     headers = dict(headers)
     headers.setdefault("Zotero-API-Version", "3")
-    resp = requests.post(
-        f"{ZOTERO_API}{path}",
+    resp = request_with_retry(
+        requests.post,
+        url=f"{ZOTERO_API}{path}",
         data=data_str,
         headers=headers,
         timeout=30,
@@ -111,8 +132,9 @@ def create_collection(user_id, api_key, name, parent_key=None):
 
 def find_or_create_collection(user_id, api_key, name):
     headers = {"Authorization": f"Bearer {api_key}"}
-    resp = requests.get(
-        f"{ZOTERO_API}/users/{user_id}/collections/top",
+    resp = request_with_retry(
+        requests.get,
+        url=f"{ZOTERO_API}/users/{user_id}/collections/top",
         headers=headers,
         timeout=15,
     )
@@ -217,7 +239,6 @@ def upload_pdf(user_id, api_key, pdf_path, title, collection_key=None):
         {**headers, "If-None-Match": "*", "Content-Type": "application/x-www-form-urlencoded"},
     )
 
-    zone_key = data.get("params", [])
     print(f"    Done!")
 
 

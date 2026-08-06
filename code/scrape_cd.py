@@ -4,7 +4,7 @@ import os
 import sys
 import time
 import json
-from datetime import date
+from datetime import date, datetime
 from urllib.parse import urlparse
 from bs4 import BeautifulSoup
 
@@ -39,6 +39,10 @@ CHANNEL_NAMES = {
 }
 
 ARTICLE_URL_RE = re.compile(r"/a/(\d{6})/(\d{2})/WS[a-f0-9]+\.html")
+
+MAX_PER_CHANNEL = int(os.environ.get("CD_MAX_PER_CHANNEL", "1"))
+MAX_TRIES_PER_CHANNEL = 5
+MIN_PARAS = 2
 
 
 def fix_url(href):
@@ -113,12 +117,16 @@ def build_date_prefix(d):
 
 def parse_channel_page(html):
     soup = BeautifulSoup(html, "lxml")
-    links = set()
+    links = []
+    seen = set()
     for a in soup.select("a[href]"):
         href = a.get("href", "")
         if ARTICLE_URL_RE.search(href):
-            links.add(fix_url(href))
-    return list(links)
+            fixed = fix_url(href)
+            if fixed not in seen:
+                seen.add(fixed)
+                links.append(fixed)
+    return links
 
 
 def fetch_article(article_url):
@@ -199,14 +207,14 @@ def generate_article_md(article, image_dir, img_dir_rel="../images"):
 
 
 def generate_markdown(channel_groups, image_dir, target_date):
-    scrape_time = date.today().isoformat()
+    scrape_time = datetime.now().strftime("%Y-%m-%d %H:%M")
     total = sum(len(articles) for articles in channel_groups.values())
 
     lines = []
     lines.append(f"# China Daily — {target_date.isoformat()}")
     lines.append("")
     lines.append(f"**Source:** {BASE_URL}")
-    lines.append(f"**Scraped:** {scrape_time} 08:00")
+    lines.append(f"**Scraped:** {scrape_time}")
     lines.append(f"**Articles:** {total}")
     lines.append("")
     lines.append("---")
@@ -250,71 +258,57 @@ def main():
             print(f"  Failed to fetch {url}: {e}")
         time.sleep(0.5)
 
-    all_links = set()
-    for links in channel_links.values():
-        all_links.update(links)
+    if not target_date:
+        latest_key = None
+        for links in channel_links.values():
+            for link in links:
+                m = ARTICLE_URL_RE.search(link)
+                if m:
+                    key = f"{m.group(1)}/{m.group(2)}"
+                    if latest_key is None or key > latest_key:
+                        latest_key = key
+        if latest_key:
+            target_date = date(int(latest_key[:4]), int(latest_key[4:6]), int(latest_key[7:9]))
+            date_prefix = build_date_prefix(target_date)
+            print(f"\nLatest date detected: {target_date.isoformat()}")
+        else:
+            print("No article links found. Exiting.")
+            return
 
-    if date_prefix:
-        date_filtered = [l for l in all_links if date_prefix in l]
-        skipped = len(all_links) - len(date_filtered)
-        print(f"\nDate filter: kept {len(date_filtered)} / skipped {skipped} (not {target_date.isoformat()})")
-        all_links = set(date_filtered)
-
-    if not target_date and all_links:
-        date_groups = {}
-        for link in all_links:
-            m = ARTICLE_URL_RE.search(link)
-            if m:
-                key = f"{m.group(1)}/{m.group(2)}"
-                date_groups.setdefault(key, []).append(link)
-        latest_key = max(date_groups.keys())
-        target_date = date(int(latest_key[:4]), int(latest_key[:6]), int(latest_key[6:]))
-        all_links = set(date_groups[latest_key])
-        print(f"\nLatest date detected: {target_date.isoformat()} ({len(all_links)} links)")
-
-    new_links = []
-    for link in all_links:
-        ws_id = extract_ws_id(link)
-        if ws_id and ws_id not in scraped_ids:
-            new_links.append(link)
-
-    print(f"\nTotal links: {len(all_links)}, New: {len(new_links)}")
-
-    if not new_links:
-        print("No new articles found. Exiting.")
-        return
-
-    channel_groups = {}
-    for link in new_links:
-        channel = "unknown"
-        for ch, ch_links in channel_links.items():
-            if link in ch_links:
-                channel = ch
-                break
-        channel_groups.setdefault(channel, []).append(link)
+    print(f"\nDate filter: {date_prefix}")
 
     articles_by_channel = {}
     total_fetched = 0
-    for channel, art_urls in channel_groups.items():
-        articles = []
-        for i, art_url in enumerate(art_urls):
+    for channel in CHANNELS:
+        candidates = [l for l in channel_links.get(channel, []) if date_prefix in l]
+        got = []
+        tried = 0
+        for link in candidates:
+            ws_id = extract_ws_id(link)
+            if ws_id and ws_id in scraped_ids:
+                continue
+            tried += 1
             total_fetched += 1
-            print(f"Fetching [{total_fetched}/{len(new_links)}] [{CHANNEL_NAMES.get(channel, channel)}]: {art_url}")
-            article = fetch_article(art_url)
-            if article:
-                articles.append(article)
-                ws_id = extract_ws_id(art_url)
+            print(f"Fetching [{CHANNEL_NAMES[channel]}] {link}")
+            article = fetch_article(link)
+            if article and len(article["paragraphs"]) >= MIN_PARAS:
+                got.append(article)
                 if ws_id:
                     scraped_ids.append(ws_id)
+                print(f"  -> Selected: {article['title'][:60]}")
+                if len(got) >= MAX_PER_CHANNEL:
+                    break
+            if tried >= MAX_TRIES_PER_CHANNEL:
+                break
             time.sleep(0.5)
-        if articles:
-            articles_by_channel[channel] = articles
+        if got:
+            articles_by_channel[channel] = got
 
     for ch, arts in articles_by_channel.items():
         print(f"  {CHANNEL_NAMES.get(ch, ch)}: {len(arts)} articles")
 
     if not articles_by_channel:
-        print("All new articles failed to fetch. Exiting.")
+        print("No qualifying articles found. Exiting.")
         return
 
     md_dir = os.path.join(OUTPUT_ROOT, "md")

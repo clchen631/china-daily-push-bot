@@ -12,11 +12,11 @@
 
 | File | Purpose |
 |---|---|---|
-| `scrape_cd.py` | Main scraper — crawls 4 channel pages, fetches articles, generates MD |
-| `convert_pdf.py` | MD → A4 PDF converter (compresses images to 150 DPI) |
-| `sync_zotero.py` | Uploads latest PDF to Zotero cloud (auto-syncs to tablet) |
-| `scrape_convert.bat` | Scheduler entry for scrape + convert (21:00) |
-| `sync_zotero.bat` | Scheduler entry for Zotero sync (09:00) |
+| `scrape_cd.py` | Main scraper — crawls 4 channel pages, picks 1 headline per channel, generates MD |
+| `convert_pdf.py` | MD → A4 PDF converter (compresses referenced images only, cleans stale images) |
+| `sync_zotero.py` | Uploads a given date's PDF to Zotero cloud (auto-syncs to tablet) |
+| `catchup.py` | Backfill entry: scrape+convert yesterday if missing, then sync to Zotero |
+| `run_scrape_convert.py` | Scheduler entry (21:00) — scrape today + convert |
 | `scraped_ids.json` | Persistent dedup tracker (WS{ID} list) |
 | `synced_zotero.json` | Tracks which dates have been synced to Zotero |
 | `../output/images/` | Downloaded article images |
@@ -53,16 +53,15 @@ python scrape_cd.py 2026-05-01   # scrape specific date
 python scrape_cd.py latest       # auto-detect latest date from channel pages
 ```
 
-### Dedup mechanism
+### Headline selection & dedup
 
 `scraped_ids.json` stores a flat list of article WS{ID} strings. Each run:
 1. Load the file (empty list if missing)
-2. Collect all article links from 4 channel pages
+2. Collect article links from 4 channel pages, keeping page order
 3. Filter by target date (default: today)
-4. Filter new IDs not in scraped list
-5. Scrape new articles, download images
+4. For each channel, walk candidates in order and pick the first article with ≥2 body paragraphs — that channel's headline (editors' pick). `MAX_PER_CHANNEL` (env `CD_MAX_PER_CHANNEL`, default 1) controls count per channel, capped at `MAX_TRIES_PER_CHANNEL` tries
+5. Scrape selected articles, download images, append their IDs to `scraped_ids.json`
 6. Generate `output/md/china_daily_{date}.md` with images in `output/images/`
-7. Append new IDs, save back
 
 ## Output structure
 
@@ -83,8 +82,8 @@ output/
 # China Daily — 2026-05-02
 
 **Source:** https://www.chinadaily.com.cn
-**Scraped:** 2026-05-03 08:00
-**Articles:** 18
+**Scraped:** 2026-05-03 21:05
+**Articles:** 4
 
 ---
 
@@ -105,8 +104,9 @@ Paragraph text...
 
 ## PDF conversion (`convert_pdf.py`)
 
-- Reads the latest `output/md/china_daily_{date}.md`
-- Compresses images to 150 DPI (max 1003px wide for A4 content area)
+- Reads the target `output/md/china_daily_{date}.md` (latest if no arg)
+- Compresses only images referenced by the MD to 150 DPI (max 1003px wide for A4 content area)
+- Cleans `images/` + `images_72dpi/`: removes files not referenced by today's MD and older than 3 days
 - Converts MD → styled HTML → A4 PDF using wkhtmltopdf
 - A4 layout: 20mm margins, Microsoft YaHei 14pt body, 1.6 line-height
 - Output: `output/pdf/china_daily_{date}.pdf`
@@ -114,20 +114,28 @@ Paragraph text...
 ## Zotero sync (`sync_zotero.py`)
 
 - Reads `.env` for `ZOTERO_API_KEY` and `ZOTERO_USER_ID`
-- Finds latest PDF in `output/pdf/`
+- Takes a date argument, or defaults to yesterday's PDF in `output/pdf/`
+- Retries network requests 3x (5s apart) for flaky api.zotero.org connections
 - Creates a document item + attachment in Zotero via Web API
 - Uploads the PDF file to Zotero cloud storage
 - Tracks synced dates in `synced_zotero.json` to prevent duplicates
 - Zotero desktop/mobile apps auto-sync the uploaded PDF
 
+## Backfill (`catchup.py`)
+
+- Checks for internet access first (5s timeout), skips if offline
+- If yesterday's `md`/`pdf` are missing: runs `scrape_cd.py <yesterday>` + `convert_pdf.py <yesterday>`
+- Then runs `sync_zotero.py <yesterday>` (idempotent — already-synced dates skip)
+- Safe to trigger repeatedly (login, network events): only the first run does real work
+
 ## Timed execution
 
-Use Windows Task Scheduler with two separate triggers:
+Use Windows Task Scheduler. Both tasks allow battery, StartWhenAvailable, IgnoreNew concurrency:
 
 | Task | Trigger | Action |
 |---|---|---|
-| Scrape & Convert | Daily at 21:00 | `cmd.exe /c "E:\桌面\China Daily Push Bot\code\scrape_convert.bat"` |
-| Zotero Sync | Daily at 09:00 | `cmd.exe /c "E:\桌面\China Daily Push Bot\code\sync_zotero.bat"`
+| Scrape & Convert | Daily at 21:00 | `cmd.exe /c "...\run_scrape_convert.py"` |
+| Catchup | Daily 09:00, at logon, on network connect (Event 10000) | `cmd.exe /c "...\catchup.py"` |
 
 ## Commands
 
@@ -144,12 +152,11 @@ Use Windows Task Scheduler with two separate triggers:
 # Convert latest MD to PDF
 & "E:\Python\Python安装位置\python.exe" convert_pdf.py
 
-# Sync latest PDF to Zotero
-& "E:\Python\Python安装位置\python.exe" sync_zotero.py
+# Sync a specific date's PDF to Zotero (default: yesterday)
+& "E:\Python\Python安装位置\python.exe" sync_zotero.py 2026-05-02
 
-# Or run the scheduler scripts directly
-E:\桌面\China Daily Push Bot\code\scrape_convert.bat
-E:\桌面\China Daily Push Bot\code\sync_zotero.bat
+# Backfill: scrape+convert yesterday if missing, then sync
+& "E:\Python\Python安装位置\python.exe" catchup.py
 
 # Install missing packages
 & "E:\Python\Python安装位置\Scripts\pip.exe" install requests beautifulsoup4 lxml markdown pdfkit pillow
